@@ -1,0 +1,20 @@
+# Build & IDE (.NET / Visual Studio)
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.idea/
+
+# Secrets & local config
+appsettings.json
+appsettings.*.json
+!appsettings.example.json
+*.env
+.env
+
+# Runtime artifacts & logs
+*.log
+bill_*.txt
