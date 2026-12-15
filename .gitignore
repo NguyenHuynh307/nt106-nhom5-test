@@ -18,3 +18,8 @@ appsettings.*.json
 # Runtime artifacts & logs
 *.log
 bill_*.txt
+*.db
+*.db-wal
+*.db-shm
+queue_*.json
+pending_ops*.json
