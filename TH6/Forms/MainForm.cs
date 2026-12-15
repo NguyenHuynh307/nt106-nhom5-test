@@ -4,6 +4,9 @@ using TH6.Storage;
 
 namespace TH6;
 
+// [FILE 5/5] Forms/MainForm.cs - Giao diện WinForms chi nhánh, hiển thị tồn + outbox & gọi SyncClient
+// LUỒNG: LoadLocalData (khi mở app) -> người dùng thao tác -> SyncClient -> BeginInvoke cập nhật UI
+
 public class MainForm : Form
 {
     private TextBox _txtClientId = null!;
@@ -24,11 +27,13 @@ public class MainForm : Form
 
     private LocalStorageService? _storage;
     private TcpSyncClient? _syncClient;
-    private List<ProductItem> _products = [];
+    private List<ProductItem> _serverProducts = [];
+    private bool _isHandlingConflict;
 
     public MainForm()
     {
         InitializeUi();
+        Load += (_, _) => LoadLocalDataFromDisk();
     }
 
     private void InitializeUi()
@@ -38,7 +43,6 @@ public class MainForm : Form
         Height = 620;
         StartPosition = FormStartPosition.CenterScreen;
 
-        // Top bar
         var pnlTop = new Panel { Dock = DockStyle.Top, Height = 78, Padding = new Padding(12) };
 
         var lblClient = new Label { Left = 12, Top = 14, AutoSize = true, Text = "Client ID:" };
@@ -77,7 +81,6 @@ public class MainForm : Form
             _btnConnect, _lblStatus, _lblOutboxCount
         ]);
 
-        // Grid
         _dgvProducts = new DataGridView
         {
             Dock = DockStyle.Fill,
@@ -96,7 +99,6 @@ public class MainForm : Form
             }
         };
 
-        // Bottom actions + Log
         var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 230, Padding = new Padding(12) };
 
         var lblSku = new Label { Left = 12, Top = 14, AutoSize = true, Text = "Mã SKU:" };
@@ -136,10 +138,44 @@ public class MainForm : Form
         Controls.Add(pnlTop);
     }
 
+    // Đọc dữ liệu có sẵn từ đĩa ngay khi mở app để chạy D7 và xem kho cục bộ trước khi nối mạng
+    private void LoadLocalDataFromDisk()
+    {
+        var clientId = _txtClientId.Text.Trim();
+        if (string.IsNullOrWhiteSpace(clientId)) return;
+
+        _storage = new LocalStorageService(clientId);
+        _serverProducts = _storage.LoadProducts();
+        var outbox = _storage.LoadOutbox();
+
+        RefreshDisplayGrid();
+        UpdateOutboxLabel(outbox.Count);
+
+        var waitingConflict = outbox.FirstOrDefault(o => o.State == OutboxStates.WaitingUser && o.OpType == OperationTypes.Rename);
+        if (waitingConflict != null)
+        {
+            var serverItem = _serverProducts.FirstOrDefault(p => p.Sku.Equals(waitingConflict.Sku, StringComparison.OrdinalIgnoreCase));
+            BeginInvoke(async () => await HandleConflictAsync(new WireMessage
+            {
+                Type = MessageTypes.Conflict,
+                OpId = waitingConflict.OpId,
+                Sku = waitingConflict.Sku,
+                LocalName = waitingConflict.NewName,
+                ServerName = serverItem?.Name ?? string.Empty,
+                ServerVersion = serverItem?.NameVersion ?? waitingConflict.BaseNameVersion
+            }));
+        }
+    }
+
     private void BtnConnect_Click(object? sender, EventArgs e)
     {
         var clientId = _txtClientId.Text.Trim();
         var host = _txtHost.Text.Trim();
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            MessageBox.Show("Client ID không được để trống.");
+            return;
+        }
         if (!int.TryParse(_txtPort.Text.Trim(), out var port))
         {
             MessageBox.Show("Port không hợp lệ.");
@@ -149,8 +185,8 @@ public class MainForm : Form
         _syncClient?.Stop();
 
         _storage = new LocalStorageService(clientId);
-        _products = _storage.LoadProducts();
-        RefreshGrid();
+        _serverProducts = _storage.LoadProducts();
+        RefreshDisplayGrid();
         UpdateOutboxLabel(_storage.LoadOutbox().Count);
 
         _syncClient = new TcpSyncClient(host, port, clientId, _storage);
@@ -160,16 +196,14 @@ public class MainForm : Form
 
         _syncClient.SnapshotReceived += list => BeginInvoke(() =>
         {
-            _products = list;
-            RefreshGrid();
+            _serverProducts = list;
+            RefreshDisplayGrid();
         });
 
         _syncClient.ProductUpdated += item => BeginInvoke(() =>
         {
-            var idx = _products.FindIndex(p => p.Sku.Equals(item.Sku, StringComparison.OrdinalIgnoreCase));
-            if (idx >= 0) _products[idx] = item;
-            else _products.Add(item);
-            RefreshGrid();
+            UpsertServerProduct(item);
+            RefreshDisplayGrid();
         });
 
         _syncClient.ConflictReceived += conflict => BeginInvoke(async () => await HandleConflictAsync(conflict));
@@ -177,59 +211,73 @@ public class MainForm : Form
         _syncClient.Start();
     }
 
+    // [HÀM CreateStockDeltaAsync: tạo phiếu chênh lệch STOCK_DELTA, không bao giờ gửi số tồn tuyệt đối]
     private async Task CreateStockDeltaAsync(int delta)
     {
-        if (_storage == null || _syncClient == null)
+        if (_storage == null)
         {
-            MessageBox.Show("Hãy bấm 'Kết nối & Đồng bộ' trước để khởi tạo kho cục bộ.");
-            return;
+            LoadLocalDataFromDisk();
         }
+        if (_storage == null) return;
 
         var sku = _txtSku.Text.Trim();
         if (string.IsNullOrEmpty(sku)) return;
-
-        // Cập nhật lạc quan trên local & UI ngay cả khi đang ngoại tuyến (D2, D3)
-        var item = _products.FirstOrDefault(p => p.Sku.Equals(sku, StringComparison.OrdinalIgnoreCase));
-        if (item != null)
-        {
-            item.Stock += delta;
-            _storage.UpsertProduct(item);
-            RefreshGrid();
-        }
 
         var op = new OutboxOperation
         {
             OpId = Guid.NewGuid().ToString("N"),
             OpType = OperationTypes.StockDelta,
             Sku = sku,
-            Delta = delta
+            Delta = delta,
+            State = OutboxStates.Pending
         };
 
-        AppendLog($"[{DateTime.Now:HH:mm:ss}] Tạo phiếu {(delta < 0 ? "Bán" : "Nhập")} {Math.Abs(delta)} x {sku} (OpId={op.OpId[..8]})");
-        await _syncClient.SubmitOperationAsync(op);
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] Tạo phiếu {(delta < 0 ? "Bán" : "Nhập")} {Math.Abs(delta)} x {sku} (Delta={delta}, OpId={op.OpId[..8]})");
+
+        if (_syncClient != null)
+        {
+            await _syncClient.SubmitOperationAsync(op);
+        }
+        else
+        {
+            _storage.EnqueueOutbox(op);
+            UpdateOutboxLabel(_storage.LoadOutbox().Count);
+        }
+
+        RefreshDisplayGrid();
     }
 
+    // [HÀM CreateRenameAsync: chụp BaseNameVersion lúc tạo phiếu; nếu đã có phiếu RENAME chờ cho SKU thì gộp tên mới]
     private async Task CreateRenameAsync()
     {
-        if (_storage == null || _syncClient == null)
+        if (_storage == null)
         {
-            MessageBox.Show("Hãy bấm 'Kết nối & Đồng bộ' trước.");
-            return;
+            LoadLocalDataFromDisk();
         }
+        if (_storage == null) return;
 
         var sku = _txtSku.Text.Trim();
         var newName = _txtNewName.Text.Trim();
         if (string.IsNullOrEmpty(sku) || string.IsNullOrEmpty(newName)) return;
 
-        var item = _products.FirstOrDefault(p => p.Sku.Equals(sku, StringComparison.OrdinalIgnoreCase));
-        var baseVersion = item?.NameVersion ?? 0;
+        var existingPendingRename = _storage.LoadOutbox()
+            .FirstOrDefault(o => o.OpType == OperationTypes.Rename && o.Sku.Equals(sku, StringComparison.OrdinalIgnoreCase));
 
-        if (item != null)
+        if (existingPendingRename != null)
         {
-            item.Name = newName;
-            _storage.UpsertProduct(item);
-            RefreshGrid();
+            existingPendingRename.NewName = newName;
+            _storage.UpdateOutboxOperation(existingPendingRename);
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] Cập nhật phiếu Đổi tên chờ cho {sku} -> '{newName}' (giữ BaseVer={existingPendingRename.BaseNameVersion})");
+            if (_syncClient != null && _syncClient.IsOnline)
+            {
+                await _syncClient.FlushOutboxAsync();
+            }
+            RefreshDisplayGrid();
+            return;
         }
+
+        var serverItem = _serverProducts.FirstOrDefault(p => p.Sku.Equals(sku, StringComparison.OrdinalIgnoreCase));
+        var baseVersion = serverItem?.NameVersion ?? 1;
 
         var op = new OutboxOperation
         {
@@ -238,60 +286,130 @@ public class MainForm : Form
             Sku = sku,
             NewName = newName,
             BaseNameVersion = baseVersion,
-            Force = false
+            Force = false,
+            State = OutboxStates.Pending
         };
 
         AppendLog($"[{DateTime.Now:HH:mm:ss}] Tạo phiếu Đổi tên {sku} -> '{newName}' (BaseVer={baseVersion})");
-        await _syncClient.SubmitOperationAsync(op);
+
+        if (_syncClient != null)
+        {
+            await _syncClient.SubmitOperationAsync(op);
+        }
+        else
+        {
+            _storage.EnqueueOutbox(op);
+            UpdateOutboxLabel(_storage.LoadOutbox().Count);
+        }
+
+        RefreshDisplayGrid();
     }
 
     private async Task HandleConflictAsync(WireMessage conflict)
     {
-        if (_storage == null || _syncClient == null || string.IsNullOrEmpty(conflict.OpId)) return;
+        if (_storage == null || string.IsNullOrEmpty(conflict.OpId)) return;
+        if (_isHandlingConflict) return;
 
-        using var dlg = new ConflictDialog(conflict);
-        dlg.ShowDialog(this);
-
-        var outboxOp = _storage.LoadOutbox().FirstOrDefault(o => o.OpId == conflict.OpId);
-
-        if (dlg.Choice == ConflictResolutionChoice.AcceptServer)
+        _isHandlingConflict = true;
+        try
         {
-            var existing = _products.FirstOrDefault(p => p.Sku == conflict.Sku);
-            var serverItem = new ProductItem
-            {
-                Sku = conflict.Sku ?? "",
-                Name = conflict.ServerName ?? "",
-                Stock = existing?.Stock ?? 0,
-                NameVersion = conflict.ServerVersion ?? 1
-            };
-            await _syncClient.ResolveConflictKeepServerAsync(conflict.OpId, serverItem);
-            AppendLog($"[{DateTime.Now:HH:mm:ss}] Xử lý xung đột {conflict.Sku}: Chọn tên Server '{serverItem.Name}'.");
-        }
-        else if (outboxOp != null)
-        {
-            outboxOp.NewName = dlg.Choice == ConflictResolutionChoice.KeepLocal
-                ? conflict.LocalName
-                : dlg.CustomName;
-            outboxOp.BaseNameVersion = conflict.ServerVersion ?? outboxOp.BaseNameVersion;
+            using var dlg = new ConflictDialog(conflict);
+            dlg.ShowDialog(this);
 
-            var existing = _products.FirstOrDefault(p => p.Sku == conflict.Sku);
-            if (existing != null && !string.IsNullOrEmpty(outboxOp.NewName))
+            var outboxOp = _storage.LoadOutbox().FirstOrDefault(o => o.OpId == conflict.OpId)
+                ?? new OutboxOperation
+                {
+                    OpId = conflict.OpId,
+                    ClientId = _txtClientId.Text.Trim(),
+                    OpType = OperationTypes.Rename,
+                    Sku = conflict.Sku ?? string.Empty,
+                    BaseNameVersion = conflict.ServerVersion ?? 1
+                };
+
+            if (dlg.Choice == ConflictResolutionChoice.AcceptServer)
             {
-                existing.Name = outboxOp.NewName;
-                _storage.UpsertProduct(existing);
-                RefreshGrid();
+                outboxOp.NewName = conflict.ServerName;
+                if (_syncClient != null)
+                {
+                    await _syncClient.ResolveConflictKeepServerAsync(outboxOp);
+                }
+                else
+                {
+                    _storage.RemoveFromOutbox(outboxOp.OpId);
+                    UpdateOutboxLabel(_storage.LoadOutbox().Count);
+                }
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] Xử lý xung đột {conflict.Sku}: KEEP_SERVER ('{conflict.ServerName}').");
+            }
+            else
+            {
+                outboxOp.NewName = dlg.Choice == ConflictResolutionChoice.KeepLocal
+                    ? conflict.LocalName
+                    : dlg.CustomName;
+                outboxOp.BaseNameVersion = conflict.ServerVersion ?? outboxOp.BaseNameVersion;
+
+                if (_syncClient != null)
+                {
+                    await _syncClient.ResolveConflictOverwriteAsync(outboxOp);
+                }
+                else
+                {
+                    outboxOp.Resolution = ConflictResolutions.Overwrite;
+                    outboxOp.Force = true;
+                    outboxOp.State = OutboxStates.Pending;
+                    _storage.UpdateOutboxOperation(outboxOp);
+                }
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] Xử lý xung đột {conflict.Sku}: OVERWRITE ('{outboxOp.NewName}').");
             }
 
-            await _syncClient.ResolveConflictForceRenameAsync(outboxOp);
-            AppendLog($"[{DateTime.Now:HH:mm:ss}] Xử lý xung đột {conflict.Sku}: Ép cập nhật tên '{outboxOp.NewName}'.");
+            RefreshDisplayGrid();
+        }
+        finally
+        {
+            _isHandlingConflict = false;
         }
     }
 
-    private void RefreshGrid()
+    private void UpsertServerProduct(ProductItem item)
     {
+        var idx = _serverProducts.FindIndex(p => p.Sku.Equals(item.Sku, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _serverProducts[idx] = item;
+        else _serverProducts.Add(item);
+        _storage?.SaveProducts(_serverProducts);
+    }
+
+    // Tồn hiển thị = tồn từ Server + tổng Delta phiếu đang nằm trong outbox (Mục 7.5)
+    private void RefreshDisplayGrid()
+    {
+        var pendingOps = _storage?.LoadOutbox() ?? [];
+        var map = _serverProducts.ToDictionary(p => p.Sku, p => new ProductItem
+        {
+            Sku = p.Sku,
+            Name = p.Name,
+            Stock = p.Stock,
+            NameVersion = p.NameVersion
+        }, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var op in pendingOps)
+        {
+            if (!map.TryGetValue(op.Sku, out var item))
+            {
+                item = new ProductItem { Sku = op.Sku, Name = op.NewName ?? string.Empty, Stock = 0, NameVersion = 1 };
+                map[op.Sku] = item;
+            }
+
+            if (op.OpType == OperationTypes.StockDelta)
+            {
+                item.Stock += op.Delta;
+            }
+            else if (op.OpType == OperationTypes.Rename && !string.IsNullOrWhiteSpace(op.NewName))
+            {
+                item.Name = op.NewName;
+            }
+        }
+
         var selectedSku = (_dgvProducts.CurrentRow?.DataBoundItem as ProductItem)?.Sku;
         _dgvProducts.DataSource = null;
-        _dgvProducts.DataSource = _products.OrderBy(p => p.Sku).ToList();
+        _dgvProducts.DataSource = map.Values.OrderBy(p => p.Sku).ToList();
 
         if (_dgvProducts.Columns["Sku"] != null) _dgvProducts.Columns["Sku"]!.HeaderText = "Mã SKU";
         if (_dgvProducts.Columns["Name"] != null) _dgvProducts.Columns["Name"]!.HeaderText = "Tên mặt hàng";
@@ -328,12 +446,9 @@ public class MainForm : Form
         _lstLog.Items.Insert(0, msg);
     }
 
-    protected override async void OnFormClosing(FormClosingEventArgs e)
+    protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (_syncClient != null)
-        {
-            await _syncClient.DisposeAsync();
-        }
+        _syncClient?.Stop();
         base.OnFormClosing(e);
     }
 }

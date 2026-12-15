@@ -3,6 +3,9 @@ using TH6.Models;
 
 namespace TH6.Storage;
 
+// [FILE 2/5] Storage/LocalStorageService.cs - Lưu bền vững outbox.json và products.json trên đĩa
+// LUỒNG: UI / SyncClient -> lock + ghi .tmp rồi Move ghi đè -> giữ hàng chờ khi tắt nóng (D7)
+
 public class LocalStorageService
 {
     private readonly string _dataDir;
@@ -29,16 +32,7 @@ public class LocalStorageService
     {
         lock (_fileLock)
         {
-            if (!File.Exists(_outboxPath)) return [];
-            try
-            {
-                var json = File.ReadAllText(_outboxPath);
-                return JsonSerializer.Deserialize<List<OutboxOperation>>(json, JsonOpts) ?? [];
-            }
-            catch
-            {
-                return [];
-            }
+            return LoadJsonList<OutboxOperation>(_outboxPath);
         }
     }
 
@@ -46,7 +40,7 @@ public class LocalStorageService
     {
         lock (_fileLock)
         {
-            var list = LoadOutbox();
+            var list = LoadJsonList<OutboxOperation>(_outboxPath);
             if (list.All(x => x.OpId != op.OpId))
             {
                 list.Add(op);
@@ -59,7 +53,7 @@ public class LocalStorageService
     {
         lock (_fileLock)
         {
-            var list = LoadOutbox();
+            var list = LoadJsonList<OutboxOperation>(_outboxPath);
             var removed = list.RemoveAll(x => x.OpId == opId);
             if (removed > 0)
             {
@@ -72,7 +66,7 @@ public class LocalStorageService
     {
         lock (_fileLock)
         {
-            var list = LoadOutbox();
+            var list = LoadJsonList<OutboxOperation>(_outboxPath);
             var idx = list.FindIndex(x => x.OpId == updatedOp.OpId);
             if (idx >= 0)
             {
@@ -86,16 +80,7 @@ public class LocalStorageService
     {
         lock (_fileLock)
         {
-            if (!File.Exists(_productsPath)) return [];
-            try
-            {
-                var json = File.ReadAllText(_productsPath);
-                return JsonSerializer.Deserialize<List<ProductItem>>(json, JsonOpts) ?? [];
-            }
-            catch
-            {
-                return [];
-            }
+            return LoadJsonList<ProductItem>(_productsPath);
         }
     }
 
@@ -111,7 +96,7 @@ public class LocalStorageService
     {
         lock (_fileLock)
         {
-            var list = LoadProducts();
+            var list = LoadJsonList<ProductItem>(_productsPath);
             var idx = list.FindIndex(p => p.Sku.Equals(item.Sku, StringComparison.OrdinalIgnoreCase));
             if (idx >= 0)
                 list[idx] = item;
@@ -122,6 +107,24 @@ public class LocalStorageService
         }
     }
 
+    private static List<T> LoadJsonList<T>(string path)
+    {
+        var tmpPath = path + ".tmp";
+        var sourcePath = File.Exists(path) ? path : (File.Exists(tmpPath) ? tmpPath : null);
+        if (sourcePath == null) return [];
+
+        try
+        {
+            var json = File.ReadAllText(sourcePath);
+            return JsonSerializer.Deserialize<List<T>>(json, JsonOpts) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    // [HÀM AtomicWrite: ghi file tạm rồi đổi tên đè] Chết giữa chừng vẫn giữ bản cũ nguyên vẹn
     private static void AtomicWrite(string targetPath, string content)
     {
         var tempPath = targetPath + ".tmp";

@@ -1,10 +1,13 @@
-﻿using TH6.Storage;
-using System.Net.Sockets;
+﻿using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using TH6.Models;
+using TH6.Storage;
 
 namespace TH6.Network;
+
+// [FILE 3/5] Network/TCPSyncClient.cs - Tầng TCP socket, heartbeat 1.5s, xả outbox tuần tự & đồng bộ
+// LUỒNG: ConnectLoopAsync -> ReadLoopAsync + HeartbeatLoopAsync -> FlushOutboxAsync -> RequestFullSyncAsync
 
 public class TcpSyncClient : IAsyncDisposable
 {
@@ -25,9 +28,11 @@ public class TcpSyncClient : IAsyncDisposable
     private bool _isOnline;
     private bool _pausedForConflict;
 
+    // JSON phải nằm trên 1 dòng kết thúc '\n' (không xuống dòng giữa bản tin)
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false
     };
 
     public event Action<bool>? OnlineStatusChanged;
@@ -62,11 +67,12 @@ public class TcpSyncClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Ghi thao tác xuống đĩa trước, sau đó nếu đang online thì đẩy ngay lên Server.
+    /// Ghi thao tác xuống đĩa trước, sau đó nếu đang online và không vướng xung đột thì xả hàng chờ.
     /// </summary>
     public async Task SubmitOperationAsync(OutboxOperation op)
     {
         op.ClientId = _clientId;
+        op.State = OutboxStates.Pending;
         _storage.EnqueueOutbox(op);
         OutboxCountChanged?.Invoke(_storage.LoadOutbox().Count);
 
@@ -77,14 +83,14 @@ public class TcpSyncClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Gọi sau khi người dùng chọn hướng xử lý hộp thoại xung đột D4.
+    /// Gửi lại OP_SUBMIT với Resolution = KEEP_SERVER để Server cập nhật ConflictLogs và trả ACK.
     /// </summary>
-    public async Task ResolveConflictKeepServerAsync(string opId, ProductItem serverProduct)
+    public async Task ResolveConflictKeepServerAsync(OutboxOperation op)
     {
-        _storage.RemoveFromOutbox(opId);
-        _storage.UpsertProduct(serverProduct);
-        ProductUpdated?.Invoke(serverProduct);
-        OutboxCountChanged?.Invoke(_storage.LoadOutbox().Count);
+        op.Resolution = ConflictResolutions.KeepServer;
+        op.Force = false;
+        op.State = OutboxStates.Pending;
+        _storage.UpdateOutboxOperation(op);
 
         _pausedForConflict = false;
         if (_isOnline)
@@ -93,9 +99,14 @@ public class TcpSyncClient : IAsyncDisposable
         }
     }
 
-    public async Task ResolveConflictForceRenameAsync(OutboxOperation resolvedOp)
+    /// <summary>
+    /// Gửi lại OP_SUBMIT với Resolution = OVERWRITE và BaseNameVersion mới để ghi đè tên theo lựa chọn.
+    /// </summary>
+    public async Task ResolveConflictOverwriteAsync(OutboxOperation resolvedOp)
     {
+        resolvedOp.Resolution = ConflictResolutions.Overwrite;
         resolvedOp.Force = true;
+        resolvedOp.State = OutboxStates.Pending;
         _storage.UpdateOutboxOperation(resolvedOp);
 
         _pausedForConflict = false;
@@ -115,6 +126,7 @@ public class TcpSyncClient : IAsyncDisposable
         });
     }
 
+    // [HÀM ConnectionSupervisorLoopAsync: nối mạng, xả hàng chờ trước rồi mới xin SYNC_FULL]
     private async Task ConnectionSupervisorLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -124,7 +136,7 @@ public class TcpSyncClient : IAsyncDisposable
                 Log($"Đang kết nối tới {_host}:{_port}...");
                 var client = new TcpClient();
                 using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(2.5));
+                connectCts.CancelAfter(TimeSpan.FromSeconds(2));
 
                 await client.ConnectAsync(_host, _port, connectCts.Token);
                 client.NoDelay = true;
@@ -138,19 +150,17 @@ public class TcpSyncClient : IAsyncDisposable
                 SetOnline(true);
                 Log("Kết nối Server thành công (TRỰC TUYẾN).");
 
-                // 1. Xin toàn bộ snapshot ban đầu
-                await RequestFullSyncAsync();
-
-                // 2. Đẩy các phiếu tồn đọng trong outbox trên đĩa (nếu có)
-                if (!_pausedForConflict)
-                {
-                    _ = Task.Run(() => FlushOutboxAsync(), ct);
-                }
-
-                // 3. Chạy song song vòng nhận dữ liệu và vòng PING 1.5s
                 using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var receiveTask = ReceiveLoopAsync(sessionCts.Token);
                 var pingTask = HeartbeatLoopAsync(sessionCts.Token);
+
+                // Xả hết hàng chờ trên đĩa trước khi xin SNAPSHOT chốt số chuẩn
+                if (!_pausedForConflict)
+                {
+                    await FlushOutboxAsync();
+                }
+
+                await RequestFullSyncAsync();
 
                 await Task.WhenAny(receiveTask, pingTask);
                 sessionCts.Cancel();
@@ -172,21 +182,21 @@ public class TcpSyncClient : IAsyncDisposable
                 SetOnline(false);
             }
 
-            // Chờ 1s trước khi thử kết nối lại
-            try { await Task.Delay(1000, ct); } catch { break; }
+            try { await Task.Delay(1500, ct); } catch { break; }
         }
     }
 
+    // [HÀM HeartbeatLoopAsync: PING mỗi 1.5s, quá 3.5s không phản hồi thì chuyển Ngoại tuyến]
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && _isOnline)
         {
             await Task.Delay(1500, ct);
 
-            // Nếu quá 3.5s không nhận được bất kỳ gói nào từ Server (kể cả PONG) -> coi như đứt mạng (D2)
+            // Rút dây/tắt card mạng có thể không ném lỗi ngay nên phải dựa vào đồng hồ chờ PONG
             if ((DateTime.UtcNow - _lastServerActivityUtc).TotalMilliseconds > 3500)
             {
-                Log("Quá thời gian chờ PONG -> chuyển sang NGOẠI TUYẾN.");
+                Log("Quá 3.5s không nhận được phản hồi -> chuyển sang NGOẠI TUYẾN.");
                 throw new TimeoutException("Heartbeat timeout");
             }
 
@@ -198,6 +208,7 @@ public class TcpSyncClient : IAsyncDisposable
         }
     }
 
+    // [HÀM ReceiveLoopAsync: vòng đọc nền duy nhất đọc 1 dòng JSON kết thúc '\n' và phân loại theo Type]
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && _reader != null)
@@ -237,7 +248,6 @@ public class TcpSyncClient : IAsyncDisposable
             case MessageTypes.Snapshot:
                 if (msg.Products != null)
                 {
-                    // Lưu snapshot nhưng giữ cộng dồn phần delta cục bộ chưa ACK (nếu đang có outbox)
                     var merged = MergeSnapshotWithPendingOutbox(msg.Products, _storage.LoadOutbox());
                     _storage.SaveProducts(merged);
                     SnapshotReceived?.Invoke(merged);
@@ -248,13 +258,18 @@ public class TcpSyncClient : IAsyncDisposable
             case MessageTypes.Ack:
                 if (!string.IsNullOrEmpty(msg.OpId))
                 {
+                    // Chỉ xóa phiếu khỏi đĩa sau khi nhận ACK (kể cả Duplicate=true hoặc Server báo lỗi để không kẹt mãi)
                     _storage.RemoveFromOutbox(msg.OpId);
                     var remaining = _storage.LoadOutbox().Count;
                     OutboxCountChanged?.Invoke(remaining);
 
+                    if (!string.IsNullOrEmpty(msg.Error))
+                    {
+                        Log($"ACK cảnh báo phiếu {msg.OpId[..Math.Min(8, msg.OpId.Length)]}: {msg.Error}");
+                    }
+
                     if (msg.Product != null)
                     {
-                        // Chỉ cập nhật UI theo Product trả về nếu không còn phiếu nào khác cho SKU này đang nằm trong outbox
                         var pendingForSku = _storage.LoadOutbox().Any(o => o.Sku == msg.Product.Sku);
                         if (!pendingForSku)
                         {
@@ -282,16 +297,22 @@ public class TcpSyncClient : IAsyncDisposable
 
             case MessageTypes.Conflict:
                 _pausedForConflict = true;
+                if (!string.IsNullOrEmpty(msg.OpId))
+                {
+                    var op = _storage.LoadOutbox().FirstOrDefault(o => o.OpId == msg.OpId);
+                    if (op != null)
+                    {
+                        op.State = OutboxStates.WaitingUser;
+                        _storage.UpdateOutboxOperation(op);
+                    }
+                }
                 Log($"CONFLICT đổi tên trên {msg.Sku}: Local='{msg.LocalName}' vs Server='{msg.ServerName}'");
                 ConflictReceived?.Invoke(msg);
                 break;
         }
     }
 
-    /// <summary>
-    /// Đẩy tuần tự từng phiếu trong outbox lên Server.
-    /// Không xóa phiếu khỏi đĩa cho đến khi nhận được ACK từ Server.
-    /// </summary>
+    // [HÀM FlushOutboxAsync: gửi tuần tự từng phiếu Pending, chờ ACK rồi mới xóa đĩa]
     public async Task FlushOutboxAsync()
     {
         if (!_isOnline || _pausedForConflict) return;
@@ -301,10 +322,9 @@ public class TcpSyncClient : IAsyncDisposable
         {
             while (_isOnline && !_pausedForConflict)
             {
-                var outbox = _storage.LoadOutbox();
-                if (outbox.Count == 0) break;
+                var nextOp = _storage.LoadOutbox().FirstOrDefault(o => o.State == OutboxStates.Pending);
+                if (nextOp == null) break;
 
-                var nextOp = outbox[0];
                 var wire = new WireMessage
                 {
                     Type = MessageTypes.OpSubmit,
@@ -315,22 +335,22 @@ public class TcpSyncClient : IAsyncDisposable
                     Delta = nextOp.Delta,
                     NewName = nextOp.NewName,
                     BaseNameVersion = nextOp.BaseNameVersion,
-                    Force = nextOp.Force
+                    Force = nextOp.Force,
+                    Resolution = nextOp.Resolution
                 };
 
                 await SendWireMessageAsync(wire);
 
-                // Đợi tối đa 2 giây để Server trả ACK hoặc CONFLICT cho OpId này trước khi gửi tiếp
                 var waitStart = DateTime.UtcNow;
                 while (_isOnline && !_pausedForConflict &&
-                       _storage.LoadOutbox().Any(x => x.OpId == nextOp.OpId) &&
-                       (DateTime.UtcNow - waitStart).TotalMilliseconds < 2000)
+                       _storage.LoadOutbox().Any(x => x.OpId == nextOp.OpId && x.State == OutboxStates.Pending) &&
+                       (DateTime.UtcNow - waitStart).TotalMilliseconds < 3000)
                 {
                     await Task.Delay(50);
                 }
 
-                // Nếu hết 2s mà phiếu vẫn còn (do rớt mạng giữa chừng - D5), thoát vòng để lần reconnect sau gửi lại đúng OpId đó
-                if (_storage.LoadOutbox().Any(x => x.OpId == nextOp.OpId))
+                // Nếu hết 3s mà phiếu vẫn còn Pending (rớt mạng giữa chừng - D5), thoát vòng để lần nối lại gửi lại cùng OpId
+                if (_storage.LoadOutbox().Any(x => x.OpId == nextOp.OpId && x.State == OutboxStates.Pending))
                 {
                     break;
                 }
