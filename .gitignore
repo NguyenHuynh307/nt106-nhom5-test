@@ -15,8 +15,13 @@ appsettings.*.json
 *.env
 .env
 
-# Runtime artifacts & logs
+# Runtime data, logs & temp atomic-write files
+Data/
+LocalData/
 *.log
+outbox.json
+products.json
+*.tmp
 bill_*.txt
 *.db
 *.db-wal

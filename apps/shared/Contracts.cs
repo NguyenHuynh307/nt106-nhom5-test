@@ -1,6 +1,6 @@
 // =========================================================================
 // [FILE 1/2 - SHARED] apps/shared/Contracts.cs — HOP DONG DU LIEU & GIAO TIEP
-// LUONG CHINH: Dinh nghia cac kieu ban ghi dung chung giua UI, ClientCore va Server.
+// LUONG CHINH: Dinh nghia cac kieu ban ghi dung chung giua Client va Server.
 // =========================================================================
 using System;
 using System.Collections.Generic;
@@ -25,8 +25,7 @@ namespace Warehouse.Shared
     public enum ConflictResolutionChoice
     {
         KeepServer,
-        KeepLocal,
-        CustomName
+        KeepLocal
     }
 
     public record ActionResult(bool Success, string Message);
@@ -70,13 +69,12 @@ namespace Warehouse.Shared
         int ExpectedServerVersion
     );
 
-    // Nhat Minh cai dat interface nay trong apps/client/ (nhanh feat/client).
     public interface IWarehouseClientService
     {
         ConnectionStateKind ConnectionState { get; }
         string BranchId { get; }
         int PendingQueueCount { get; }
-        bool IsPreviewMode { get; }
+        string CurrentDataDirectory { get; }
 
         event Action<ConnectionStateKind, string>? OnConnectionStateChanged;
         event Action<IReadOnlyList<InventoryItem>>? OnInventorySnapshot;
@@ -90,11 +88,10 @@ namespace Warehouse.Shared
         Task<ActionResult> RequestFullSyncAsync();
         Task<ActionResult> SubmitAdjustStockAsync(string sku, int delta);
         Task<ActionResult> SubmitRenameAsync(string sku, string newName, int baseVersion);
-        Task<ActionResult> ResolveConflictAsync(ConflictInfo conflict, ConflictResolutionChoice choice, string? customName = null);
+        Task<ActionResult> ResolveConflictAsync(ConflictInfo conflict, ConflictResolutionChoice choice);
         Task LoadLocalStateOnStartupAsync(string branchId);
     }
 
-    // Hoang Anh co the dung interface nay cho controller trong apps/server/ (nhanh feat/server).
     public interface IWarehouseServerController
     {
         bool IsRunning { get; }

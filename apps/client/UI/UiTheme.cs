@@ -1,5 +1,5 @@
 // =========================================================================
-// [FILE 1/5 - UI] apps/ui/UI/UiTheme.cs — QUY CHUAN MAU, FONT & CHONG TREO UI
+// [UI THEME] apps/client/UI/UiTheme.cs — QUY CHUAN MAU, FONT & CHONG TREO UI
 // LUONG CHINH: ApplyFormBase, StyleButton/Grid/Log, RunActionAsync va RunOnUi.
 // =========================================================================
 using System;
@@ -8,7 +8,7 @@ using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace Warehouse.DesktopUI.UI
+namespace Warehouse.Client.UI
 {
     public enum StatusKind { Idle, Loading, Success, Error, Warning }
 
@@ -65,17 +65,17 @@ namespace Warehouse.DesktopUI.UI
             ControlPaint.DrawBorder(e.Graphics, c.ClientRectangle, CardBorder, ButtonBorderStyle.Solid);
         }
 
-        public static void StylePrimaryButton(Button btn, int minWidth = 104, int height = 36)
+        public static void StylePrimaryButton(Button btn, int minWidth = 104, int height = 36, bool fillCell = false)
         {
             btn.FlatStyle = FlatStyle.Flat;
             btn.FlatAppearance.BorderSize = 0;
             btn.FlatAppearance.MouseOverBackColor = AccentHover;
             btn.BackColor = Accent;
             btn.ForeColor = Color.White;
-            ApplyButtonCommon(btn, minWidth, height);
+            ApplyButtonCommon(btn, minWidth, height, fillCell);
         }
 
-        public static void StyleSecondaryButton(Button btn, int minWidth = 96, int height = 36)
+        public static void StyleSecondaryButton(Button btn, int minWidth = 96, int height = 36, bool fillCell = false)
         {
             btn.FlatStyle = FlatStyle.Flat;
             btn.FlatAppearance.BorderSize = 1;
@@ -83,10 +83,10 @@ namespace Warehouse.DesktopUI.UI
             btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(242, 239, 241);
             btn.BackColor = CardBg;
             btn.ForeColor = TextPrimary;
-            ApplyButtonCommon(btn, minWidth, height);
+            ApplyButtonCommon(btn, minWidth, height, fillCell);
         }
 
-        public static void StyleDangerButton(Button btn, int minWidth = 96, int height = 36)
+        public static void StyleDangerButton(Button btn, int minWidth = 96, int height = 36, bool fillCell = false)
         {
             btn.FlatStyle = FlatStyle.Flat;
             btn.FlatAppearance.BorderSize = 1;
@@ -94,17 +94,28 @@ namespace Warehouse.DesktopUI.UI
             btn.FlatAppearance.MouseOverBackColor = ErrorSoft;
             btn.BackColor = CardBg;
             btn.ForeColor = Error;
-            ApplyButtonCommon(btn, minWidth, height);
+            ApplyButtonCommon(btn, minWidth, height, fillCell);
         }
 
-        private static void ApplyButtonCommon(Button btn, int minWidth, int height)
+        private static void ApplyButtonCommon(Button btn, int minWidth, int height, bool fillCell)
         {
             btn.Font = FontButton;
-            btn.AutoSize = true;
+            btn.UseMnemonic = false;
             btn.AutoEllipsis = false;
+            btn.TextAlign = ContentAlignment.MiddleCenter;
             btn.MinimumSize = new Size(minWidth, height);
-            btn.Padding = new Padding(14, 0, 14, 0);
             btn.Cursor = Cursors.Hand;
+            if (fillCell)
+            {
+                btn.AutoSize = false;
+                btn.Dock = DockStyle.Fill;
+                btn.Padding = new Padding(8, 0, 8, 0);
+            }
+            else
+            {
+                btn.AutoSize = true;
+                btn.Padding = new Padding(14, 0, 14, 0);
+            }
         }
 
         public static void StyleInput(Control ctrl)
@@ -141,18 +152,10 @@ namespace Warehouse.DesktopUI.UI
             });
         }
 
-        public static void StyleListBox(ListBox lb)
-        {
-            lb.BorderStyle = BorderStyle.FixedSingle;
-            lb.BackColor = LogBg;
-            lb.ForeColor = TextPrimary;
-            lb.Font = FontBody;
-            lb.IntegralHeight = false;
-        }
-
         public static void SetStatus(Label lbl, string message, StatusKind kind)
         {
             lbl.AutoSize = true;
+            lbl.UseMnemonic = false;
             lbl.Font = FontSmall;
             lbl.Text = message;
             lbl.ForeColor = kind switch

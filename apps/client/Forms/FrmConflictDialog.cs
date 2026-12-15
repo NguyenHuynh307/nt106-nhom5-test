@@ -1,39 +1,35 @@
 // =========================================================================
-// [FILE 2/5 - UI] apps/ui/Forms/FrmConflictDialog.cs — HOP THOAI XUNG DOT (D4)
-// LUONG CHINH: Hien ten Server vs Local kem Phien ban de nhan vien chon giu ten nao.
+// [HOP THOAI D4] apps/client/Forms/FrmConflictDialog.cs — XU LY XUNG DOT DOI TEN
+// LUONG CHINH: Hien ten Server vs chi nhanh (kem phien ban), cho chon KeepServer hoac Overwrite.
 // =========================================================================
 using System;
 using System.Drawing;
 using System.Windows.Forms;
-using Warehouse.DesktopUI.UI;
+using Warehouse.Client.UI;
 using Warehouse.Shared;
 
-namespace Warehouse.DesktopUI.Forms
+namespace Warehouse.Client.Forms
 {
     public sealed class FrmConflictDialog : Form
     {
         private readonly ConflictInfo _conflict;
         private readonly RadioButton _rbKeepServer = new();
         private readonly RadioButton _rbKeepLocal = new();
-        private readonly RadioButton _rbCustom = new();
-        private readonly TextBox _txtCustomName = new();
         private readonly Button _btnConfirm = new();
         private readonly Button _btnCancel = new();
 
         public ConflictResolutionChoice SelectedChoice { get; private set; } = ConflictResolutionChoice.KeepServer;
-        public string FinalName { get; private set; }
 
         public FrmConflictDialog(ConflictInfo conflict)
         {
             _conflict = conflict ?? throw new ArgumentNullException(nameof(conflict));
-            FinalName = conflict.ServerName;
 
             Text = $"Xử lý xung đột đổi tên — {conflict.Sku}";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            UiTheme.ApplyFormBase(this, new Size(580, 430));
-            Size = new Size(580, 440);
+            UiTheme.ApplyFormBase(this, new Size(660, 390));
+            ClientSize = new Size(660, 390);
 
             BuildLayout();
         }
@@ -43,10 +39,11 @@ namespace Warehouse.DesktopUI.Forms
             var root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(16),
+                Padding = new Padding(18),
                 ColumnCount = 1,
                 RowCount = 4
             };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -54,14 +51,22 @@ namespace Warehouse.DesktopUI.Forms
 
             var lblTitle = new Label
             {
+                Dock = DockStyle.Fill,
                 AutoSize = true,
+                UseMnemonic = false,
                 Font = UiTheme.FontHeading,
                 ForeColor = UiTheme.Warning,
+                Margin = new Padding(0, 0, 0, 10),
                 Text = $"Phát hiện xung đột đổi tên cho mặt hàng {_conflict.Sku}"
             };
 
-            var infoCard = new Panel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 8, 0, 12) };
-            UiTheme.StyleCard(infoCard, 12);
+            var infoCard = new Panel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 12)
+            };
+            UiTheme.StyleCard(infoCard, 14);
             var infoLayout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -77,78 +82,81 @@ namespace Warehouse.DesktopUI.Forms
             AddInfoRow(infoLayout, 2, "Thời điểm phát hiện:", _conflict.DetectedAt);
             infoCard.Controls.Add(infoLayout);
 
-            var choiceCard = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12) };
-            UiTheme.StyleCard(choiceCard, 12);
-            var choiceFlow = new FlowLayoutPanel
+            var choiceCard = new Panel
             {
                 Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
-                AutoScroll = true
+                Margin = new Padding(0, 0, 0, 14)
             };
+            UiTheme.StyleCard(choiceCard, 14);
+            var choiceLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3
+            };
+            choiceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            choiceLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            choiceLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            choiceLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var lblPick = new Label
             {
+                Dock = DockStyle.Fill,
                 AutoSize = true,
+                UseMnemonic = false,
                 Font = UiTheme.FontButton,
                 Text = "Chọn phương án giải quyết (không tự ý ghi đè im lặng):",
-                Margin = new Padding(0, 0, 0, 8)
+                Margin = new Padding(0, 0, 0, 10)
             };
 
+            _rbKeepServer.Dock = DockStyle.Fill;
             _rbKeepServer.AutoSize = true;
+            _rbKeepServer.UseMnemonic = false;
             _rbKeepServer.Checked = true;
             _rbKeepServer.Text = $"Giữ tên trên máy chủ: \"{_conflict.ServerName}\"";
-            _rbKeepServer.Margin = new Padding(4, 4, 4, 6);
+            _rbKeepServer.Margin = new Padding(4, 2, 4, 8);
 
+            _rbKeepLocal.Dock = DockStyle.Fill;
             _rbKeepLocal.AutoSize = true;
+            _rbKeepLocal.UseMnemonic = false;
             _rbKeepLocal.Text = $"Ghi đè bằng tên của chi nhánh: \"{_conflict.LocalName}\"";
-            _rbKeepLocal.Margin = new Padding(4, 4, 4, 6);
+            _rbKeepLocal.Margin = new Padding(4, 2, 4, 4);
 
-            _rbCustom.AutoSize = true;
-            _rbCustom.Text = "Nhập tên hợp nhất khác:";
-            _rbCustom.Margin = new Padding(4, 4, 4, 4);
+            choiceLayout.Controls.Add(lblPick, 0, 0);
+            choiceLayout.Controls.Add(_rbKeepServer, 0, 1);
+            choiceLayout.Controls.Add(_rbKeepLocal, 0, 2);
+            choiceCard.Controls.Add(choiceLayout);
 
-            UiTheme.StyleInput(_txtCustomName);
-            _txtCustomName.Width = 460;
-            _txtCustomName.Enabled = false;
-            _txtCustomName.PlaceholderText = "Nhập tên mặt hàng thống nhất...";
-            _txtCustomName.Margin = new Padding(24, 0, 4, 4);
-
-            _rbCustom.CheckedChanged += (_, _) =>
-            {
-                _txtCustomName.Enabled = _rbCustom.Checked;
-                if (_rbCustom.Checked) _txtCustomName.Focus();
-            };
-
-            choiceFlow.Controls.Add(lblPick);
-            choiceFlow.Controls.Add(_rbKeepServer);
-            choiceFlow.Controls.Add(_rbKeepLocal);
-            choiceFlow.Controls.Add(_rbCustom);
-            choiceFlow.Controls.Add(_txtCustomName);
-            choiceCard.Controls.Add(choiceFlow);
-
-            var btnRow = new FlowLayoutPanel
+            var btnRow = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                AutoSize = true
+                AutoSize = true,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = new Padding(0)
             };
-
-            _btnConfirm.Text = "Xác nhận xử lý";
-            UiTheme.StylePrimaryButton(_btnConfirm, 130, 36);
-            _btnConfirm.Click += OnConfirmClick;
+            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            btnRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _btnCancel.Text = "Để sau";
-            UiTheme.StyleSecondaryButton(_btnCancel, 96, 36);
-            _btnCancel.Margin = new Padding(0, 0, 8, 0);
+            UiTheme.StyleSecondaryButton(_btnCancel, 110, 38);
+            _btnCancel.Margin = new Padding(0, 0, 10, 0);
             _btnCancel.Click += (_, _) =>
             {
                 DialogResult = DialogResult.Cancel;
                 Close();
             };
 
-            btnRow.Controls.Add(_btnConfirm);
-            btnRow.Controls.Add(_btnCancel);
+            _btnConfirm.Text = "Xác nhận";
+            UiTheme.StylePrimaryButton(_btnConfirm, 135, 38);
+            _btnConfirm.Margin = new Padding(0);
+            _btnConfirm.Click += OnConfirmClick;
+
+            btnRow.Controls.Add(new Panel { Dock = DockStyle.Fill, Height = 1 }, 0, 0);
+            btnRow.Controls.Add(_btnCancel, 1, 0);
+            btnRow.Controls.Add(_btnConfirm, 2, 0);
 
             root.Controls.Add(lblTitle, 0, 0);
             root.Controls.Add(infoCard, 0, 1);
@@ -163,6 +171,7 @@ namespace Warehouse.DesktopUI.Forms
             var lblKey = new Label
             {
                 AutoSize = true,
+                UseMnemonic = false,
                 Font = UiTheme.FontButton,
                 ForeColor = UiTheme.TextSecondary,
                 Text = caption,
@@ -170,7 +179,9 @@ namespace Warehouse.DesktopUI.Forms
             };
             var lblVal = new Label
             {
+                Dock = DockStyle.Fill,
                 AutoSize = true,
+                UseMnemonic = false,
                 Font = UiTheme.FontBody,
                 ForeColor = UiTheme.TextPrimary,
                 Text = value,
@@ -182,29 +193,9 @@ namespace Warehouse.DesktopUI.Forms
 
         private void OnConfirmClick(object? sender, EventArgs e)
         {
-            if (_rbKeepServer.Checked)
-            {
-                SelectedChoice = ConflictResolutionChoice.KeepServer;
-                FinalName = _conflict.ServerName;
-            }
-            else if (_rbKeepLocal.Checked)
-            {
-                SelectedChoice = ConflictResolutionChoice.KeepLocal;
-                FinalName = _conflict.LocalName;
-            }
-            else
-            {
-                string custom = _txtCustomName.Text.Trim();
-                if (string.IsNullOrWhiteSpace(custom))
-                {
-                    MessageBox.Show(this, "Vui lòng nhập tên hợp nhất khác.", "Thiếu thông tin",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    _txtCustomName.Focus();
-                    return;
-                }
-                SelectedChoice = ConflictResolutionChoice.CustomName;
-                FinalName = custom;
-            }
+            SelectedChoice = _rbKeepLocal.Checked
+                ? ConflictResolutionChoice.KeepLocal
+                : ConflictResolutionChoice.KeepServer;
 
             DialogResult = DialogResult.OK;
             Close();

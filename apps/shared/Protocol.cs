@@ -1,47 +1,126 @@
 // =========================================================================
 // [FILE 2/2 - SHARED] apps/shared/Protocol.cs — KHUNG BAN TIN NDJSON 1 DONG
-// LUONG CHINH: Serialize/Deserialize 1 dong JSON ket thuc bang '\n' qua TCP Stream.
+// LUONG CHINH: Serialize/Deserialize 1 dong JSON phang ket thuc '\n' qua TCP.
 // =========================================================================
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Warehouse.Shared
 {
     public static class MessageTypes
     {
-        public const string SYNC_REQ = "SYNC_REQ";
-        public const string SYNC_RES = "SYNC_RES";
-        public const string PING = "PING";
-        public const string PONG = "PONG";
-        public const string OP_SUBMIT = "OP_SUBMIT";
-        public const string OP_ACK = "OP_ACK";
-        public const string OP_CONFLICT = "OP_CONFLICT";
-        public const string CONFLICT_RESOLVE = "CONFLICT_RESOLVE";
-        public const string ITEM_BROADCAST = "ITEM_BROADCAST";
-        public const string ERROR = "ERROR";
+        public const string SyncFull = "SYNC_FULL";
+        public const string Ping = "PING";
+        public const string Pong = "PONG";
+        public const string OpSubmit = "OP_SUBMIT";
+        public const string Snapshot = "SNAPSHOT";
+        public const string Ack = "ACK";
+        public const string Conflict = "CONFLICT";
+        public const string StateUpdate = "STATE_UPDATE";
     }
 
-    public record WireMessage(
-        string Type,
-        string BranchId,
-        string PayloadJson,
-        string Timestamp
-    );
+    public static class OperationTypes
+    {
+        public const string StockDelta = "STOCK_DELTA";
+        public const string Rename = "RENAME";
+    }
 
-    public record SyncRequestPayload(string BranchId, string LastKnownTimestamp);
+    public static class OutboxStates
+    {
+        public const string Pending = "Pending";
+        public const string WaitingUser = "WaitingUser";
+    }
 
-    public record SyncResponsePayload(List<InventoryItem> Items);
+    public static class ConflictResolutions
+    {
+        public const string KeepServer = "KEEP_SERVER";
+        public const string Overwrite = "OVERWRITE";
+    }
 
-    public record OpAckPayload(string OpId, InventoryItem UpdatedItem, bool WasDuplicate);
+    public class ProductItem
+    {
+        public string Sku { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public int Stock { get; set; }
+        public int NameVersion { get; set; }
+    }
 
-    public record ItemBroadcastPayload(InventoryItem Item, string SourceBranchId);
+    public class OutboxOperation
+    {
+        // GUID sinh ngay luc tao phieu de server chong nhan trung theo OpId (D5).
+        public string OpId { get; set; } = Guid.NewGuid().ToString("N");
+        public string ClientId { get; set; } = string.Empty;
+        public string OpType { get; set; } = string.Empty; // STOCK_DELTA | RENAME
+        public string Sku { get; set; } = string.Empty;
+        public int Delta { get; set; }
+        public string? NewName { get; set; }
 
-    public record ErrorPayload(string Code, string Message);
+        // Chup phien ban luc tao phieu RENAME de khong mat xung dot khi offline (D4).
+        public int BaseNameVersion { get; set; }
+        public string? Resolution { get; set; } // null | KEEP_SERVER | OVERWRITE
+        public string State { get; set; } = OutboxStates.Pending; // Pending | WaitingUser
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public class WireMessage
+    {
+        public string Type { get; set; } = string.Empty;
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ClientId { get; set; }
+
+        // Chuan thoi gian UTC ISO 8601 theo dac ta giao thuc.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Timestamp { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? OpId { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? OpType { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Sku { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? Delta { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? NewName { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? BaseNameVersion { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Resolution { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<ProductItem>? Products { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? Duplicate { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Error { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ProductItem? Product { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? LocalName { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ServerName { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? ServerVersion { get; set; }
+    }
 
     public static class JsonProtocol
     {
-        // WriteIndented = false bat buoc de moi WireMessage nam gon tren 1 dong ('\n').
+        // WriteIndented = false bat buoc de moi ban tin nam gon tren 1 dong '\n'.
         public static readonly JsonSerializerOptions Options = new()
         {
             PropertyNameCaseInsensitive = true,
@@ -51,21 +130,5 @@ namespace Warehouse.Shared
         public static string Serialize<T>(T obj) => JsonSerializer.Serialize(obj, Options);
 
         public static T? Deserialize<T>(string json) => JsonSerializer.Deserialize<T>(json, Options);
-
-        public static WireMessage Wrap<T>(string type, string branchId, T payload)
-        {
-            return new WireMessage(
-                Type: type,
-                BranchId: branchId,
-                PayloadJson: Serialize(payload),
-                Timestamp: DateTime.UtcNow.ToString("O")
-            );
-        }
-
-        public static T? Unwrap<T>(WireMessage msg)
-        {
-            if (string.IsNullOrWhiteSpace(msg.PayloadJson)) return default;
-            return Deserialize<T>(msg.PayloadJson);
-        }
     }
 }

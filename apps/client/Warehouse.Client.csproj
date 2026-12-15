@@ -6,12 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>Warehouse.DesktopUI</RootNamespace>
+    <RootNamespace>Warehouse.Client</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\shared\Warehouse.Shared.csproj" />
-    <ProjectReference Include="..\client\Warehouse.ClientCore.csproj" />
   </ItemGroup>
 
 </Project>
